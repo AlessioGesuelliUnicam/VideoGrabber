@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Video Grabber",
+  "version": "1.0.0",
+  "description": "Rileva e scarica i video delle pagine (mp4, HLS, DASH) con ffmpeg e yt-dlp tramite host locale.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAviXGV3we72QxCTCUeSLDcG2TVNL8VSExfjkcxvcnI3r1qpngmAbqHQx5fnF5rnh/he7az/QdWyHIwUpcXHTg9Oud417WflNrkREsLaeIqPC8s7ae7MbZZA6QuibLWc2AeRNMKDQcmNnGQxljm028/k+RDv5/J6FR7Z5UX9WZtM3NNNoyz/ktfcYqyfmnkp7w57w4kfVEXd087dev57LYmsVbm+ApJ2ZcH1XBSF4yD1pqA4eNkSlhm4BC1JXa2bRyQT5Lmo+c5DB8l86eTO1js8Fl/JGCOkxsBRIVmXRGON7Wu5zPL+GdPIF8umVrnRDJ5/2Q16UsCOm6tt+XjoVqUwIDAQAB",
+  "permissions": [
+    "webRequest",
+    "downloads",
+    "storage",
+    "tabs",
+    "cookies",
+    "nativeMessaging"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Video Grabber",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <title>Video Grabber</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="icons/icon32.png" alt="" width="20" height="20">
+      <span>Video Grabber</span>
+    </div>
+    <div class="host" id="host" title="Stato dell'host locale">
+      <span class="dot" id="hostDot"></span><span id="hostText">verifica…</span>
+    </div>
+  </header>
+
+  <section>
+    <div class="section-head">
+      <h2>Video in questa pagina</h2>
+      <button class="link" id="clearMedia" title="Svuota l'elenco">Svuota</button>
+    </div>
+    <div id="mediaList" class="list"></div>
+    <p id="mediaEmpty" class="empty hidden">
+      Nessun video rilevato. Avvia la riproduzione del video: l'estensione lo intercetta quando il player lo carica.
+    </p>
+  </section>
+
+  <section class="page-tools">
+    <div class="section-head">
+      <h2>Tutta la pagina con yt-dlp</h2>
+    </div>
+    <p class="hint">Per YouTube e siti dove il video non compare sopra (migliaia di siti supportati).</p>
+    <div class="row">
+      <button id="ytVideo" class="primary">Scarica video</button>
+      <button id="ytAudio">Solo audio (mp3)</button>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>Download</h2>
+      <div>
+        <button class="link" id="openFolder">Apri cartella</button>
+        <button class="link" id="clearJobs">Pulisci</button>
+      </div>
+    </div>
+    <div id="jobList" class="list"></div>
+    <p id="jobsEmpty" class="empty hidden">Nessun download.</p>
+  </section>
+
+  <details id="settingsBox">
+    <summary>Impostazioni</summary>
+    <label class="field">
+      <span>Cartella di destinazione</span>
+      <input id="outdir" type="text" spellcheck="false" placeholder="~/Downloads">
+    </label>
+    <label class="check">
+      <input id="preferH264" type="checkbox">
+      <span>yt-dlp: preferisci H.264 (si apre con QuickTime, a volte qualità massima inferiore)</span>
+    </label>
+    <label class="check">
+      <input id="ytdlpCookies" type="checkbox">
+      <span>yt-dlp: usa i cookie di Chrome (per video che richiedono login; macOS chiederà l'accesso al Portachiavi)</span>
+    </label>
+  </details>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="popup.js" type="module"></script>
+</body>
+</html>
