@@ -319,7 +319,7 @@ def run_ffmpeg_job(job):
         final_path = unique_path(outdir, base, ext)
         part_path = final_path[: -len(ext)] + ".part" + ext
         job.temp_files = [part_path]
-        send({"type": "started", "jobId": job.id, "output": final_path})
+        send({"type": "started", "jobId": job.id, "output": final_path, "engine": "ffmpeg"})
 
         state = {"duration": known_duration, "size": 0, "time": 0.0, "speed": "", "t0": time.time()}
 
@@ -519,8 +519,13 @@ def run_parallel_hls_job(job):
     os.makedirs(tmp_dir, exist_ok=True)
     job.temp_dirs.append(tmp_dir)
 
+    try:
+        fragments = max(1, min(32, int(msg.get("fragments") or PARALLEL_FRAGMENTS)))
+    except (TypeError, ValueError):
+        fragments = PARALLEL_FRAGMENTS
+
     final_path = unique_path(outdir, base, ".mp4")
-    send({"type": "started", "jobId": job.id, "output": final_path})
+    send({"type": "started", "jobId": job.id, "output": final_path, "engine": "yt-dlp + ffmpeg"})
 
     labels = ["video", "audio"] if len(inputs) == 2 else [""]
     weights = [0.85, 0.15] if len(inputs) == 2 else [1.0]
@@ -531,7 +536,7 @@ def run_parallel_hls_job(job):
         args = [
             ytdlp, "--newline", "--no-colors", "--no-playlist", "--progress",
             "--force-generic-extractor",
-            "--downloader", "m3u8:native", "-N", str(PARALLEL_FRAGMENTS),
+            "--downloader", "m3u8:native", "-N", str(fragments),
             "--fixup", "never", "--no-part", "--no-mtime",
             "--retries", "15", "--fragment-retries", "15",
             "-o", part,
@@ -559,7 +564,7 @@ def run_parallel_hls_job(job):
             except ValueError:
                 return
             clean = lambda s: "" if s.strip() in ("NA", "Unknown", "N/A") else s.strip()
-            detail = "%d connessioni" % PARALLEL_FRAGMENTS
+            detail = "%d connessioni" % fragments
             if label:
                 detail = label + " · " + detail
             job.progress(percent=min(99.0, (done_before + w * pct / 100.0) * 100),

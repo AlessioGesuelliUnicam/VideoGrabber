@@ -10,7 +10,8 @@ const MIN_FILE_SIZE = 400 * 1024; // sotto questa soglia mp4/webm sono quasi sem
 const DEFAULT_SETTINGS = {
   outdir: '~/Downloads',
   preferH264: true,         // yt-dlp: preferisce H.264 per compatibilità con QuickTime
-  ytdlpBrowserCookies: false // yt-dlp: usa i cookie di Chrome (chiede accesso al portachiavi)
+  ytdlpBrowserCookies: false, // yt-dlp: usa i cookie di Chrome (chiede accesso al portachiavi)
+  fragments: 8               // HLS: segmenti scaricati in parallelo
 };
 
 const HLS_TYPES = ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl'];
@@ -346,6 +347,7 @@ async function onHostMessage(msg) {
   if (msg.type === 'started') {
     job.status = 'running';
     job.output = msg.output || job.output;
+    if (msg.engine) job.engineLabel = msg.engine;
   } else if (msg.type === 'progress') {
     job.status = 'running';
     if (msg.percent != null) job.percent = msg.percent;
@@ -463,6 +465,7 @@ async function downloadItem({ tabId, itemId, variantIndex, audioOnly }) {
     jobId: job.id,
     engine: 'ffmpeg',
     kind: item.kind,
+    fragments: settings.fragments,
     inputs,
     title,
     outdir: settings.outdir,

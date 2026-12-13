@@ -150,7 +150,7 @@ function renderJobs() {
       STATUS_TEXT[j.status] || j.status,
       active && j.percent ? `${pct.toFixed(1)}%` : '',
       j.speed, j.eta ? `ETA ${j.eta}` : '', j.detail,
-      j.engine === 'ytdlp' ? 'yt-dlp' : 'ffmpeg',
+      j.engineLabel || (j.engine === 'ytdlp' ? 'yt-dlp' : 'ffmpeg'),
       j.audioOnly ? 'audio' : '',
     ].filter(Boolean).join(' · ');
 
@@ -204,6 +204,7 @@ function fillSettings() {
   $('outdir').value = s.outdir || '~/Downloads';
   $('preferH264').checked = !!s.preferH264;
   $('ytdlpCookies').checked = !!s.ytdlpBrowserCookies;
+  $('fragments').value = String(s.fragments || 8);
 }
 
 async function saveSettings() {
@@ -213,6 +214,7 @@ async function saveSettings() {
       outdir: $('outdir').value.trim() || '~/Downloads',
       preferH264: $('preferH264').checked,
       ytdlpBrowserCookies: $('ytdlpCookies').checked,
+      fragments: Number($('fragments').value),
     },
   });
   state.settings = r.settings;
@@ -248,7 +250,7 @@ async function refresh() {
   $('ytAudio').addEventListener('click', () =>
     send({ cmd: 'downloadPage', tabId, audioOnly: true }).then(() => toast('yt-dlp avviato')).catch(e => toast(e.message, true)));
 
-  for (const id of ['outdir', 'preferH264', 'ytdlpCookies']) {
+  for (const id of ['outdir', 'preferH264', 'ytdlpCookies', 'fragments']) {
     $(id).addEventListener('change', () => saveSettings().catch(e => toast(e.message, true)));
   }
 
