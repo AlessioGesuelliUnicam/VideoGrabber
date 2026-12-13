@@ -45,6 +45,14 @@ popup ──► service worker (background.js)
 
 Al download, l'estensione passa all'host anche `Referer`, `User-Agent` e i cookie del sito, così funzionano anche i video che li richiedono.
 
+## Stop del Mac
+
+Durante ogni download l'host avvia `caffeinate`, così il Mac non va in stop finché il download non finisce. Lo schermo invece può spegnersi e la sessione bloccarsi.
+- Collegato all'alimentatore: il download continua anche con il coperchio chiuso, purché ci sia un monitor esterno. Senza monitor esterno, chiudere il coperchio manda comunque il Mac in stop.
+- A batteria: il Mac resta sveglio per inattività, ma se chiudi il coperchio va in stop.
+
+Chrome deve restare aperto, perché l'host è un suo processo figlio. Puoi chiudere tutte le finestre, ma non uscire con ⌘Q.
+
 ## Manutenzione
 
 - **Aggiornare yt-dlp** (da fare se YouTube smette di funzionare): `brew upgrade yt-dlp`

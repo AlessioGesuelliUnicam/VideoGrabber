@@ -166,6 +166,7 @@ class Job(object):
             errors="replace",
             start_new_session=True,  # così si può terminare tutto il gruppo di processi
         )
+        keep_awake(self.proc.pid)
         tail = []
 
         def pump_err():
@@ -214,6 +215,26 @@ class Job(object):
                     os.remove(f)
             except Exception:
                 pass
+
+
+def keep_awake(pid):
+    """Impedisce lo stop del Mac finché il processo `pid` è vivo.
+
+    caffeinate -w termina da solo quando il processo finisce (anche se annullato).
+      -i  niente stop per inattività (lo schermo può comunque spegnersi)
+      -s  niente stop di sistema finché il Mac è collegato all'alimentatore
+      -m  il disco non va in stop
+    Con il coperchio chiuso a batteria macOS va comunque in stop: è un limite del sistema.
+    """
+    caf = which("caffeinate") or "/usr/bin/caffeinate"
+    if not os.path.exists(caf):
+        return  # non su macOS (es. test su Linux)
+    try:
+        subprocess.Popen([caf, "-i", "-s", "-m", "-w", str(pid)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log("CAFFEINATE pid", pid)
+    except Exception as e:
+        log("CAFFEINATE fallito", e)
 
 
 def redact(arg):
@@ -396,6 +417,7 @@ def run_ytdlp_job(job):
         "download:VGPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.format_id)s",
         "--print", "after_move:VGFILE %(filepath)s",
         "--windows-filenames",
+        "--retries", "15", "--fragment-retries", "15",  # riprova dopo cali di rete (es. al risveglio)
     ]
     if ffmpeg:
         args += ["--ffmpeg-location", ffmpeg]
