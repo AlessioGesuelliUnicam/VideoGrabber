@@ -96,6 +96,41 @@ function broadcast(msg) {
 
 // ───────────────────────── rilevamento ─────────────────────────
 
+// Parametri che cambiano tra una richiesta e l'altra della stessa risorsa (token, scadenze, cache-buster)
+const VOLATILE_PARAMS = /^(token|expires?|exp|h|b|sig|signature|st|e|t|ts|_|cb|nocache|rnd|random|hdnts|hdnea|policy|key-pair-id)$/i;
+
+function urlParts(u) {
+  try {
+    const x = new URL(u);
+    const params = [...x.searchParams.entries()].filter(([k]) => !VOLATILE_PARAMS.test(k));
+    return { base: x.origin + x.pathname, params: new Map(params) };
+  } catch {
+    return { base: u, params: new Map() };
+  }
+}
+
+// true se a e b sono la stessa risorsa: stesso percorso e parametri "stabili" uguali,
+// oppure i parametri di uno sono un sottoinsieme di quelli dell'altro (il player ne aggiunge qualcuno)
+function sameResource(a, b) {
+  if (a === b) return true;
+  const A = urlParts(a), B = urlParts(b);
+  if (A.base !== B.base) return false;
+  const [small, big] = A.params.size <= B.params.size ? [A.params, B.params] : [B.params, A.params];
+  for (const [k, v] of small) if (big.get(k) !== v) return false;
+  return true;
+}
+
+function sameStable(a, b) {
+  const A = urlParts(a), B = urlParts(b);
+  if (A.base !== B.base || A.params.size !== B.params.size) return false;
+  for (const [k, v] of A.params) if (B.params.get(k) !== v) return false;
+  return true;
+}
+
+function isChildOf(url, item) {
+  return !!item.childUrls?.some(c => sameResource(c, url));
+}
+
 function headerValue(headers, name) {
   const h = headers?.find(x => x.name.toLowerCase() === name);
   return h ? h.value : '';
@@ -181,9 +216,10 @@ async function onMediaDetected(tabId, info) {
 
   const added = await withTabLock(tabId, async () => {
     const list = await getMedia(tabId);
-    if (list.some(i => i.url === info.url)) return null;
+    // stesso media già presente (anche se con token o parametri volatili diversi)
+    if (list.some(i => i.url === info.url || (i.kind === info.kind && sameStable(i.url, info.url)))) return null;
     // una variante di un master già noto: non va mostrata
-    const isChild = list.some(i => i.childUrls?.includes(info.url));
+    const isChild = list.some(i => isChildOf(info.url, i));
     const item = {
       id: crypto.randomUUID(),
       ...info,
@@ -261,7 +297,7 @@ async function analyzeManifest(tabId, itemId) {
     // se è un master, nasconde le varianti già comparse
     if (patch.childUrls) {
       for (const other of cur) {
-        if (other !== it && patch.childUrls.includes(other.url)) other.hidden = true;
+        if (other !== it && !other.childUrls && isChildOf(other.url, it)) other.hidden = true;
       }
     }
     await saveMedia(tabId, cur);
@@ -269,9 +305,22 @@ async function analyzeManifest(tabId, itemId) {
 }
 
 // pulizia quando la scheda cambia pagina o viene chiusa
+// nuovo documento nella scheda (navigazione o ricarica): si riparte da zero
+chrome.webRequest.onBeforeRequest.addListener(
+  (d) => {
+    if (d.tabId >= 0) withTabLock(d.tabId, () => clearMedia(d.tabId));
+  },
+  { urls: ['<all_urls>'], types: ['main_frame'] }
+);
+// navigazioni senza ricarica (siti a pagina singola) cambiano solo l'URL
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === 'loading' && changeInfo.url) {
-    withTabLock(tabId, () => clearMedia(tabId));
+  if (changeInfo.url) {
+    withTabLock(tabId, async () => {
+      const list = await getMedia(tabId);
+      // tiene solo ciò che è stato rilevato negli ultimi 3 secondi (appartiene già alla nuova pagina)
+      const recent = list.filter(i => Date.now() - i.detectedAt < 3000);
+      if (recent.length !== list.length) await saveMedia(tabId, recent);
+    });
   }
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
