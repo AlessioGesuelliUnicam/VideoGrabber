@@ -462,6 +462,7 @@ async function downloadItem({ tabId, itemId, variantIndex, audioOnly }) {
     cmd: 'download',
     jobId: job.id,
     engine: 'ffmpeg',
+    kind: item.kind,
     inputs,
     title,
     outdir: settings.outdir,

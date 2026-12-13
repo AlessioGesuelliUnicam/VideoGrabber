@@ -21,6 +21,7 @@ Nel popup, il pallino verde **host ok** conferma che tutto è collegato.
 - **Video in questa pagina**: avvia il video, poi apri il popup. Il numero sull'icona indica quanti video sono stati rilevati.
   - `MP4/WEBM`: file diretto
   - `HLS`: streaming .m3u8, con scelta della qualità (l'audio separato viene unito in automatico)
+    Scaricato con 8 connessioni in parallelo (yt-dlp) e unito con ffmpeg. Se non funziona, riprova da solo con il metodo classico di ffmpeg.
   - `DASH`: .mpd, scaricato alla qualità migliore
   - `LIVE`: diretta, registra finché non premi **Annulla** e il file viene salvato
   - `DRM`: protetto, non scaricabile

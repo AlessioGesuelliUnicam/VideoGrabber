@@ -143,6 +143,7 @@ class Job(object):
         self.proc = None
         self.cancelled = False
         self.temp_files = []
+        self.temp_dirs = []
         self.last_progress = 0.0
 
     def progress(self, **kw):
@@ -215,6 +216,9 @@ class Job(object):
                     os.remove(f)
             except Exception:
                 pass
+        for d in self.temp_dirs:
+            shutil.rmtree(d, ignore_errors=True)
+        self.temp_dirs = []
 
 
 def keep_awake(pid):
@@ -485,10 +489,134 @@ def run_ytdlp_job(job):
 
 # ───────────────────────── dispatcher ─────────────────────────
 
+# ───────────────────────── HLS in parallelo (yt-dlp + ffmpeg) ─────────────────────────
+#
+# ffmpeg scarica i segmenti HLS uno alla volta: con server lenti a rispondere o che
+# limitano la singola connessione la velocità crolla. yt-dlp (downloader nativo HLS)
+# scarica N frammenti in parallelo; poi ffmpeg unisce video e audio senza ricodificare.
+
+PARALLEL_FRAGMENTS = 8
+
+
+def is_hls_job(msg):
+    if msg.get("kind") == "hls":
+        return True
+    inputs = msg.get("inputs") or []
+    return bool(inputs) and all(i["url"].split("?")[0].lower().endswith(".m3u8") for i in inputs)
+
+
+def run_parallel_hls_job(job):
+    """Ritorna True se il job è stato gestito (completato o annullato), False per ripiegare su ffmpeg."""
+    msg = job.msg
+    ytdlp, ffmpeg = which("yt-dlp"), which("ffmpeg")
+    if not ytdlp or not ffmpeg:
+        return False
+
+    outdir = resolve_outdir(msg.get("outdir"))
+    base = safe_filename(msg.get("title"))
+    inputs = msg["inputs"]
+    tmp_dir = os.path.join(outdir, ".videograbber-" + job.id[:8])
+    os.makedirs(tmp_dir, exist_ok=True)
+    job.temp_dirs.append(tmp_dir)
+
+    final_path = unique_path(outdir, base, ".mp4")
+    send({"type": "started", "jobId": job.id, "output": final_path})
+
+    labels = ["video", "audio"] if len(inputs) == 2 else [""]
+    weights = [0.85, 0.15] if len(inputs) == 2 else [1.0]
+    parts = []
+
+    for idx, inp in enumerate(inputs):
+        part = os.path.join(tmp_dir, "%d.media" % idx)
+        args = [
+            ytdlp, "--newline", "--no-colors", "--no-playlist", "--progress",
+            "--force-generic-extractor",
+            "--downloader", "m3u8:native", "-N", str(PARALLEL_FRAGMENTS),
+            "--fixup", "never", "--no-part", "--no-mtime",
+            "--retries", "15", "--fragment-retries", "15",
+            "-o", part,
+            "--progress-template",
+            "download:VGPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|x",
+        ]
+        for k, v in (inp.get("headers") or {}).items():
+            if not v:
+                continue
+            if k.lower() == "user-agent":
+                args += ["--user-agent", v]
+            else:
+                args += ["--add-header", "%s:%s" % (k, v)]
+        args += ["--", inp["url"]]
+
+        done_before = sum(weights[:idx])
+
+        def on_out(line, w=weights[idx], done_before=done_before, label=labels[idx]):
+            m = YTDLP_PROGRESS.match(line.strip())
+            if not m:
+                return
+            pct_s, speed, eta, _ = m.groups()
+            try:
+                pct = float(pct_s.strip().rstrip("%"))
+            except ValueError:
+                return
+            clean = lambda s: "" if s.strip() in ("NA", "Unknown", "N/A") else s.strip()
+            detail = "%d connessioni" % PARALLEL_FRAGMENTS
+            if label:
+                detail = label + " · " + detail
+            job.progress(percent=min(99.0, (done_before + w * pct / 100.0) * 100),
+                         speed=clean(speed), eta=clean(eta), detail=detail)
+
+        code, tail = job.run_proc(args, on_stdout_line=on_out)
+        if job.cancelled:
+            job.cleanup()
+            send({"type": "cancelled", "jobId": job.id})
+            return True
+        if code != 0 or not os.path.exists(part) or os.path.getsize(part) == 0:
+            log("PARALLEL FAIL", job.id, " | ".join(tail[-3:]))
+            job.cleanup()
+            return False  # ripiega su ffmpeg classico
+        parts.append(part)
+
+    # unione / rimux senza ricodifica
+    job.last_progress = 0
+    job.progress(percent=99.0, speed="", eta="", detail="unione in mp4…")
+    for ext in (".mp4", ".mkv"):
+        if ext != ".mp4":
+            final_path = unique_path(outdir, base, ext)
+        out_part = os.path.join(tmp_dir, "out" + ext)
+        args = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error"]
+        for p in parts:
+            args += ["-i", p]
+        if len(parts) == 2:
+            args += ["-map", "0:v:0", "-map", "1:a:0"]
+        args += ["-c", "copy", "-sn", "-dn"]
+        if ext == ".mp4":
+            args += ["-movflags", "+faststart"]
+        args += [out_part]
+        code, tail = job.run_proc(args)
+        if job.cancelled:
+            job.cleanup()
+            send({"type": "cancelled", "jobId": job.id})
+            return True
+        if code == 0 and os.path.exists(out_part):
+            os.replace(out_part, final_path)
+            job.cleanup()
+            log("DONE (parallel)", job.id, final_path)
+            send({"type": "done", "jobId": job.id, "path": final_path})
+            return True
+        log("MUX FAIL", job.id, ext, " | ".join(tail[-3:]))
+
+    job.cleanup()
+    return False
+
+
 def job_thread(job):
     try:
-        if job.msg.get("engine") == "ytdlp":
+        msg = job.msg
+        if msg.get("engine") == "ytdlp":
             run_ytdlp_job(job)
+        elif (not msg.get("audioOnly") and not msg.get("isLive") and is_hls_job(msg)
+              and run_parallel_hls_job(job)):
+            pass  # scaricato in parallelo
         else:
             run_ffmpeg_job(job)
     except Exception as e:
