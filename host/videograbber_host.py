@@ -15,6 +15,7 @@ Comandi ricevuti:
 Compatibile con Python 3.8+ (anche quello di sistema di macOS).
 """
 
+import collections
 import json
 import os
 import re
@@ -146,6 +147,7 @@ class Job(object):
         self.temp_dirs = []
         self.last_progress = 0.0
         self.last_fields = {"percent": None, "speed": "", "eta": "", "detail": ""}
+        self.restart_requested = False
 
     def progress(self, **kw):
         now = time.time()
@@ -185,7 +187,11 @@ class Job(object):
 
         t = threading.Thread(target=pump_err, daemon=True)
         t.start()
+        self.out_tail = []
         for line in self.proc.stdout:
+            if not line.startswith("VGPROG") and "=" not in line[:20]:
+                self.out_tail.append(line.rstrip())
+                del self.out_tail[:-10]
             if on_stdout_line:
                 try:
                     on_stdout_line(line.rstrip("\r\n"))
@@ -197,16 +203,21 @@ class Job(object):
 
     def cancel(self):
         self.cancelled = True
-        if self.proc and self.proc.poll() is None:
+        self.stop_proc()
+
+    def stop_proc(self):
+        # si lavora su una copia: nel frattempo self.proc può già puntare al processo successivo
+        proc = self.proc
+        if proc and proc.poll() is None:
             try:
-                # ffmpeg chiude bene il file con SIGINT; poi, se serve, si forza
-                os.killpg(self.proc.pid, signal.SIGINT)
-                for _ in range(30):
-                    if self.proc.poll() is not None:
+                # ffmpeg e yt-dlp chiudono bene i file con SIGINT; poi, se serve, si forza
+                os.killpg(proc.pid, signal.SIGINT)
+                for _ in range(50):
+                    if proc.poll() is not None:
                         break
                     time.sleep(0.1)
-                if self.proc.poll() is None:
-                    os.killpg(self.proc.pid, signal.SIGKILL)
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
             except Exception:
                 pass
 
@@ -498,6 +509,14 @@ def run_ytdlp_job(job):
 
 PARALLEL_FRAGMENTS = 8
 
+# modalità automatica: si parte alti e si dimezza quando il server inizia a rifiutare
+AUTO_START = 16       # partenza se il sito non è ancora noto
+AUTO_MAX = 32
+AUTO_MIN = 2
+AUTO_WINDOW = 15.0    # secondi su cui si contano i rifiuti
+AUTO_THRESHOLD = 6    # rifiuti nella finestra che fanno scattare la riduzione
+AUTO_GRACE = 1.0      # secondi dopo ogni (ri)avvio prima di valutare (i rifiuti arrivano subito)
+
 
 def is_hls_job(msg):
     if msg.get("kind") == "hls":
@@ -510,16 +529,20 @@ RETRY_RE = re.compile(r"Retrying fragment|Got error:.*Retrying|Retrying \(\d+/\d
 HTTP_CODE_RE = re.compile(r"HTTP Error (\d{3})")
 
 
-def retry_warning(stats, fragments):
+def retry_warning(stats):
     n = stats["retries"]
     if not n:
         return ""
     codes = ", ".join("HTTP %s ×%d" % (k, v) if k != "rete" else "rete ×%d" % v
                       for k, v in sorted(stats["codes"].items(), key=lambda kv: -kv[1]))
     msg = "%d tentativi ripetuti (%s)" % (n, codes)
-    throttled = any(k in ("429", "403", "503") for k in stats["codes"])
-    if throttled and fragments > 4:
-        msg += " — il server rifiuta: riduci le connessioni (ora %d)" % fragments
+    if stats["auto"]:
+        if len(stats["history"]) > 1:
+            msg += " — adattato: " + " → ".join(str(x) for x in stats["history"]) + " connessioni"
+    else:
+        throttled = any(k in ("429", "403", "503") for k in stats["codes"])
+        if throttled and stats["n"] > 4:
+            msg += " — il server rifiuta: riduci le connessioni (ora %d) o usa Automatico" % stats["n"]
     return msg
 
 
@@ -537,88 +560,125 @@ def run_parallel_hls_job(job):
     os.makedirs(tmp_dir, exist_ok=True)
     job.temp_dirs.append(tmp_dir)
 
-    try:
-        fragments = max(1, min(32, int(msg.get("fragments") or PARALLEL_FRAGMENTS)))
-    except (TypeError, ValueError):
-        fragments = PARALLEL_FRAGMENTS
+    raw = msg.get("fragments")
+    auto = str(raw).lower() in ("auto", "0", "none", "")
+    if auto:
+        try:
+            fragments = max(AUTO_MIN, min(AUTO_MAX, int(msg.get("autoStart") or AUTO_START)))
+        except (TypeError, ValueError):
+            fragments = AUTO_START
+    else:
+        try:
+            fragments = max(1, min(32, int(raw)))
+        except (TypeError, ValueError):
+            fragments = PARALLEL_FRAGMENTS
 
     final_path = unique_path(outdir, base, ".mp4")
     send({"type": "started", "jobId": job.id, "output": final_path, "engine": "yt-dlp + ffmpeg"})
 
     # contatori dei tentativi ripetuti: segnalano un server che rifiuta le troppe connessioni
-    stats = {"retries": 0, "codes": {}}
+    stats = {"retries": 0, "codes": {}, "n": fragments, "history": [fragments], "auto": auto}
     labels = ["video", "audio"] if len(inputs) == 2 else [""]
     weights = [0.85, 0.15] if len(inputs) == 2 else [1.0]
     parts = []
 
     for idx, inp in enumerate(inputs):
         part = os.path.join(tmp_dir, "%d.media" % idx)
-        args = [
-            ytdlp, "--newline", "--no-colors", "--no-playlist", "--progress",
-            "--force-generic-extractor",
-            "--downloader", "m3u8:native", "-N", str(fragments),
-            "--fixup", "never", "--no-part", "--no-mtime",
-            "--retries", "15", "--fragment-retries", "15",
-            # un frammento perso dopo tutti i tentativi = buco nel video: meglio fermarsi e ripiegare su ffmpeg
-            "--abort-on-unavailable-fragments",
-            "-o", part,
-            "--progress-template",
-            "download:VGPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|x",
-        ]
-        for k, v in (inp.get("headers") or {}).items():
-            if not v:
-                continue
-            if k.lower() == "user-agent":
-                args += ["--user-agent", v]
-            else:
-                args += ["--add-header", "%s:%s" % (k, v)]
-        args += ["--", inp["url"]]
-
         done_before = sum(weights[:idx])
 
-        def on_any(line):
-            if RETRY_RE.search(line):
+        while True:  # si ripete solo quando la modalità automatica riduce le connessioni
+            n = stats["n"]
+            args = [
+                ytdlp, "--newline", "--no-colors", "--no-playlist", "--progress",
+                "--force-generic-extractor",
+                "--downloader", "m3u8:native", "-N", str(n),
+                # niente --no-part: i file .part/.ytdl permettono di riprendere dopo un riavvio
+                "--fixup", "never", "--continue", "--no-mtime",
+                "--retries", "15", "--fragment-retries", "15",
+                # attesa crescente tra i tentativi (1, 2, 4… fino a 20 s): dà respiro al server
+                "--retry-sleep", "fragment:exp=1:20", "--retry-sleep", "http:exp=1:20",
+                # un frammento perso dopo tutti i tentativi = buco nel video: meglio fermarsi e ripiegare su ffmpeg
+                "--abort-on-unavailable-fragments",
+                "-o", part,
+                "--progress-template",
+                "download:VGPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|x",
+            ]
+            for k, v in (inp.get("headers") or {}).items():
+                if not v:
+                    continue
+                if k.lower() == "user-agent":
+                    args += ["--user-agent", v]
+                else:
+                    args += ["--add-header", "%s:%s" % (k, v)]
+            args += ["--", inp["url"]]
+
+            window = collections.deque()
+            started_at = time.time()
+            job.restart_requested = False
+
+            def on_any(line, window=window, started_at=started_at):
+                if not RETRY_RE.search(line):
+                    return
                 stats["retries"] += 1
                 code_m = HTTP_CODE_RE.search(line)
                 key = code_m.group(1) if code_m else "rete"
                 stats["codes"][key] = stats["codes"].get(key, 0) + 1
+                now = time.time()
+                window.append(now)
+                while window and now - window[0] > AUTO_WINDOW:
+                    window.popleft()
+                # modalità automatica: troppi rifiuti in poco tempo → si dimezzano le connessioni
+                if (auto and not job.restart_requested and stats["n"] > AUTO_MIN
+                        and now - started_at > AUTO_GRACE and len(window) >= AUTO_THRESHOLD):
+                    job.restart_requested = True
+                    threading.Thread(target=job.stop_proc, daemon=True).start()
                 job.last_progress = 0  # aggiorna subito il popup
-                job.progress(**dict(job.last_fields, warning=retry_warning(stats, fragments)))
+                job.progress(**dict(job.last_fields, warning=retry_warning(stats)))
 
-        def on_out(line, w=weights[idx], done_before=done_before, label=labels[idx]):
-            on_any(line)
-            m = YTDLP_PROGRESS.match(line.strip())
-            if not m:
-                return
-            pct_s, speed, eta, _ = m.groups()
-            try:
-                pct = float(pct_s.strip().rstrip("%"))
-            except ValueError:
-                return
-            clean = lambda s: "" if s.strip() in ("NA", "Unknown", "N/A") else s.strip()
-            detail = "%d connessioni" % fragments
-            if label:
-                detail = label + " · " + detail
-            job.last_fields = dict(percent=min(99.0, (done_before + w * pct / 100.0) * 100),
-                                   speed=clean(speed), eta=clean(eta), detail=detail)
-            job.progress(**dict(job.last_fields, warning=retry_warning(stats, fragments)))
+            def on_out(line, w=weights[idx], done_before=done_before, label=labels[idx]):
+                on_any(line)
+                m = YTDLP_PROGRESS.match(line.strip())
+                if not m:
+                    return
+                pct_s, speed, eta, _ = m.groups()
+                try:
+                    pct = float(pct_s.strip().rstrip("%"))
+                except ValueError:
+                    return
+                clean = lambda s: "" if s.strip() in ("NA", "Unknown", "N/A") else s.strip()
+                detail = "%d connessioni%s" % (stats["n"], " (auto)" if auto else "")
+                if label:
+                    detail = label + " · " + detail
+                job.last_fields = dict(percent=min(99.0, (done_before + w * pct / 100.0) * 100),
+                                       speed=clean(speed), eta=clean(eta), detail=detail)
+                job.progress(**dict(job.last_fields, warning=retry_warning(stats)))
 
-        code, tail = job.run_proc(args, on_stdout_line=on_out, on_stderr_line=on_any)
-        if job.cancelled:
-            job.cleanup()
-            send({"type": "cancelled", "jobId": job.id})
-            return True
-        if code != 0 or not os.path.exists(part) or os.path.getsize(part) == 0:
-            log("PARALLEL FAIL", job.id, "tentativi:", stats["retries"], stats["codes"], " | ".join(tail[-3:]))
-            job.cleanup()
-            return False  # ripiega su ffmpeg classico
+            code, tail = job.run_proc(args, on_stdout_line=on_out, on_stderr_line=on_any)
+            if job.cancelled:
+                job.cleanup()
+                send({"type": "cancelled", "jobId": job.id})
+                return True
+            if job.restart_requested:
+                stats["n"] = max(AUTO_MIN, stats["n"] // 2)
+                stats["history"].append(stats["n"])
+                log("AUTO", job.id, "riduco a", stats["n"], "connessioni dopo", len(window), "rifiuti in", AUTO_WINDOW, "s")
+                job.last_progress = 0
+                job.progress(**dict(job.last_fields, detail="riduco a %d connessioni…" % stats["n"],
+                                    warning=retry_warning(stats)))
+                continue  # riparte e riprende dai frammenti già scaricati
+            if code != 0 or not os.path.exists(part) or os.path.getsize(part) == 0:
+                log("PARALLEL FAIL", job.id, "codice", code, "tentativi:", stats["retries"], stats["codes"],
+                    " | ".join(tail[-3:]), "|| stdout:", " | ".join(getattr(job, "out_tail", [])[-4:]))
+                job.cleanup()
+                return False  # ripiega su ffmpeg classico
+            break
         parts.append(part)
 
     # unione / rimux senza ricodifica
     job.last_progress = 0
     if stats["retries"]:
-        log("RETRIES", job.id, stats["retries"], stats["codes"], "connessioni:", fragments)
-    job.progress(percent=99.0, speed="", eta="", detail="unione in mp4…", warning=retry_warning(stats, fragments))
+        log("RETRIES", job.id, stats["retries"], stats["codes"], "connessioni:", stats["history"])
+    job.progress(percent=99.0, speed="", eta="", detail="unione in mp4…", warning=retry_warning(stats))
     for ext in (".mp4", ".mkv"):
         if ext != ".mp4":
             final_path = unique_path(outdir, base, ext)
@@ -641,7 +701,8 @@ def run_parallel_hls_job(job):
             os.replace(out_part, final_path)
             job.cleanup()
             log("DONE (parallel)", job.id, final_path)
-            send({"type": "done", "jobId": job.id, "path": final_path})
+            send({"type": "done", "jobId": job.id, "path": final_path,
+                  "connections": stats["n"], "autoConnections": auto})
             return True
         log("MUX FAIL", job.id, ext, " | ".join(tail[-3:]))
 

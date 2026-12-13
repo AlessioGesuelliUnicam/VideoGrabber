@@ -205,7 +205,7 @@ function fillSettings() {
   $('outdir').value = s.outdir || '~/Downloads';
   $('preferH264').checked = !!s.preferH264;
   $('ytdlpCookies').checked = !!s.ytdlpBrowserCookies;
-  $('fragments').value = String(s.fragments || 8);
+  $('fragments').value = String(s.fragments || 'auto');
 }
 
 async function saveSettings() {
@@ -215,7 +215,7 @@ async function saveSettings() {
       outdir: $('outdir').value.trim() || '~/Downloads',
       preferH264: $('preferH264').checked,
       ytdlpBrowserCookies: $('ytdlpCookies').checked,
-      fragments: Number($('fragments').value),
+      fragments: $('fragments').value === 'auto' ? 'auto' : Number($('fragments').value),
     },
   });
   state.settings = r.settings;

@@ -11,7 +11,7 @@ const DEFAULT_SETTINGS = {
   outdir: '~/Downloads',
   preferH264: true,         // yt-dlp: preferisce H.264 per compatibilità con QuickTime
   ytdlpBrowserCookies: false, // yt-dlp: usa i cookie di Chrome (chiede accesso al portachiavi)
-  fragments: 8               // HLS: segmenti scaricati in parallelo
+  fragments: 'auto'          // HLS: segmenti in parallelo ('auto' = si adatta al server)
 };
 
 const HLS_TYPES = ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl'];
@@ -410,6 +410,9 @@ async function onHostMessage(msg) {
     job.output = msg.path;
     job.speed = job.eta = job.detail = '';
     job.finishedAt = Date.now();
+    if (msg.autoConnections && msg.connections && job.siteHost) {
+      rememberConnections(job.siteHost, msg.connections);
+    }
   } else if (msg.type === 'error') {
     job.status = 'error';
     job.message = msg.message;
@@ -434,6 +437,24 @@ function maybeDisconnectIdle() {
       }
     }, 3000);
   }
+}
+
+// modalità automatica: ricorda per ogni sito quante connessioni ha retto l'ultima volta
+async function rememberConnections(host, n) {
+  const { learnedConnections = {} } = await chrome.storage.local.get('learnedConnections');
+  learnedConnections[host] = n;
+  await chrome.storage.local.set({ learnedConnections });
+}
+
+async function autoStartFor(host) {
+  const { learnedConnections = {} } = await chrome.storage.local.get('learnedConnections');
+  const n = learnedConnections[host];
+  // riparte dal doppio dell'ultimo valore buono, così riprova a salire se il server lo consente
+  return n ? Math.min(32, n * 2) : 16;
+}
+
+function siteHostOf(item) {
+  try { return new URL(item.pageUrl || item.url).hostname; } catch { return ''; }
 }
 
 async function buildHeaders(url, referer, origin) {
@@ -509,11 +530,13 @@ async function downloadItem({ tabId, itemId, variantIndex, audioOnly }) {
     status: 'queued',
     percent: 0,
     createdAt: Date.now(),
+    siteHost: siteHostOf(item),
   };
   await startJob(job, {
     cmd: 'download',
     jobId: job.id,
     engine: 'ffmpeg',
+    autoStart: await autoStartFor(siteHostOf(item)),
     kind: item.kind,
     fragments: settings.fragments,
     inputs,
