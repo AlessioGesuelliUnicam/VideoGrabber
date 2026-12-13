@@ -145,6 +145,7 @@ class Job(object):
         self.temp_files = []
         self.temp_dirs = []
         self.last_progress = 0.0
+        self.last_fields = {"percent": None, "speed": "", "eta": "", "detail": ""}
 
     def progress(self, **kw):
         now = time.time()
@@ -505,6 +506,23 @@ def is_hls_job(msg):
     return bool(inputs) and all(i["url"].split("?")[0].lower().endswith(".m3u8") for i in inputs)
 
 
+RETRY_RE = re.compile(r"Retrying fragment|Got error:.*Retrying|Retrying \(\d+/\d+\)", re.I)
+HTTP_CODE_RE = re.compile(r"HTTP Error (\d{3})")
+
+
+def retry_warning(stats, fragments):
+    n = stats["retries"]
+    if not n:
+        return ""
+    codes = ", ".join("HTTP %s ×%d" % (k, v) if k != "rete" else "rete ×%d" % v
+                      for k, v in sorted(stats["codes"].items(), key=lambda kv: -kv[1]))
+    msg = "%d tentativi ripetuti (%s)" % (n, codes)
+    throttled = any(k in ("429", "403", "503") for k in stats["codes"])
+    if throttled and fragments > 4:
+        msg += " — il server rifiuta: riduci le connessioni (ora %d)" % fragments
+    return msg
+
+
 def run_parallel_hls_job(job):
     """Ritorna True se il job è stato gestito (completato o annullato), False per ripiegare su ffmpeg."""
     msg = job.msg
@@ -527,6 +545,8 @@ def run_parallel_hls_job(job):
     final_path = unique_path(outdir, base, ".mp4")
     send({"type": "started", "jobId": job.id, "output": final_path, "engine": "yt-dlp + ffmpeg"})
 
+    # contatori dei tentativi ripetuti: segnalano un server che rifiuta le troppe connessioni
+    stats = {"retries": 0, "codes": {}}
     labels = ["video", "audio"] if len(inputs) == 2 else [""]
     weights = [0.85, 0.15] if len(inputs) == 2 else [1.0]
     parts = []
@@ -539,6 +559,8 @@ def run_parallel_hls_job(job):
             "--downloader", "m3u8:native", "-N", str(fragments),
             "--fixup", "never", "--no-part", "--no-mtime",
             "--retries", "15", "--fragment-retries", "15",
+            # un frammento perso dopo tutti i tentativi = buco nel video: meglio fermarsi e ripiegare su ffmpeg
+            "--abort-on-unavailable-fragments",
             "-o", part,
             "--progress-template",
             "download:VGPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|x",
@@ -554,7 +576,17 @@ def run_parallel_hls_job(job):
 
         done_before = sum(weights[:idx])
 
+        def on_any(line):
+            if RETRY_RE.search(line):
+                stats["retries"] += 1
+                code_m = HTTP_CODE_RE.search(line)
+                key = code_m.group(1) if code_m else "rete"
+                stats["codes"][key] = stats["codes"].get(key, 0) + 1
+                job.last_progress = 0  # aggiorna subito il popup
+                job.progress(**dict(job.last_fields, warning=retry_warning(stats, fragments)))
+
         def on_out(line, w=weights[idx], done_before=done_before, label=labels[idx]):
+            on_any(line)
             m = YTDLP_PROGRESS.match(line.strip())
             if not m:
                 return
@@ -567,23 +599,26 @@ def run_parallel_hls_job(job):
             detail = "%d connessioni" % fragments
             if label:
                 detail = label + " · " + detail
-            job.progress(percent=min(99.0, (done_before + w * pct / 100.0) * 100),
-                         speed=clean(speed), eta=clean(eta), detail=detail)
+            job.last_fields = dict(percent=min(99.0, (done_before + w * pct / 100.0) * 100),
+                                   speed=clean(speed), eta=clean(eta), detail=detail)
+            job.progress(**dict(job.last_fields, warning=retry_warning(stats, fragments)))
 
-        code, tail = job.run_proc(args, on_stdout_line=on_out)
+        code, tail = job.run_proc(args, on_stdout_line=on_out, on_stderr_line=on_any)
         if job.cancelled:
             job.cleanup()
             send({"type": "cancelled", "jobId": job.id})
             return True
         if code != 0 or not os.path.exists(part) or os.path.getsize(part) == 0:
-            log("PARALLEL FAIL", job.id, " | ".join(tail[-3:]))
+            log("PARALLEL FAIL", job.id, "tentativi:", stats["retries"], stats["codes"], " | ".join(tail[-3:]))
             job.cleanup()
             return False  # ripiega su ffmpeg classico
         parts.append(part)
 
     # unione / rimux senza ricodifica
     job.last_progress = 0
-    job.progress(percent=99.0, speed="", eta="", detail="unione in mp4…")
+    if stats["retries"]:
+        log("RETRIES", job.id, stats["retries"], stats["codes"], "connessioni:", fragments)
+    job.progress(percent=99.0, speed="", eta="", detail="unione in mp4…", warning=retry_warning(stats, fragments))
     for ext in (".mp4", ".mkv"):
         if ext != ".mp4":
             final_path = unique_path(outdir, base, ext)

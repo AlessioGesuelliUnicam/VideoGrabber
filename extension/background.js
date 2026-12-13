@@ -403,6 +403,7 @@ async function onHostMessage(msg) {
     job.speed = msg.speed || '';
     job.eta = msg.eta || '';
     job.detail = msg.detail || '';
+    if (msg.warning) job.warning = msg.warning;
   } else if (msg.type === 'done') {
     job.status = 'done';
     job.percent = 100;

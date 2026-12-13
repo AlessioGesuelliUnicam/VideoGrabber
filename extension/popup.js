@@ -168,6 +168,7 @@ function renderJobs() {
       (active || j.status === 'done') ? el('div', { class: `progress ${indeterminate ? 'indeterminate' : ''}` },
         el('div', { style: `width:${j.status === 'done' ? 100 : pct}%` })) : null,
       j.status === 'error' && j.message ? el('div', { class: 'error' }, j.message) : null,
+      j.warning ? el('div', { class: 'warning' }, '⚠ ' + j.warning) : null,
       actions.length ? el('div', { class: 'actions' }, actions) : null,
     ));
   }
