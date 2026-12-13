@@ -97,7 +97,7 @@ function broadcast(msg) {
 // ───────────────────────── rilevamento ─────────────────────────
 
 // Parametri che cambiano tra una richiesta e l'altra della stessa risorsa (token, scadenze, cache-buster)
-const VOLATILE_PARAMS = /^(token|expires?|exp|h|b|sig|signature|st|e|t|ts|_|cb|nocache|rnd|random|hdnts|hdnea|policy|key-pair-id)$/i;
+const VOLATILE_PARAMS = /^(token|edge|expires?|exp|h|b|sig|signature|st|e|t|ts|_|cb|nocache|rnd|random|hdnts|hdnea|policy|key-pair-id)$/i;
 
 function urlParts(u) {
   try {
@@ -127,8 +127,21 @@ function sameStable(a, b) {
   return true;
 }
 
+// stesso percorso e nessun parametro "stabile" in conflitto (stessa chiave, valore diverso)
+function compatibleResource(a, b) {
+  const A = urlParts(a), B = urlParts(b);
+  if (A.base !== B.base) return false;
+  for (const [k, v] of A.params) if (B.params.has(k) && B.params.get(k) !== v) return false;
+  return true;
+}
+
+// url appartiene al master `item`? (una delle sue varianti, oppure stesso percorso del master:
+// alcuni player, es. vixcloud, chiedono la variante su /playlist/<id> con parametri diversi)
 function isChildOf(url, item) {
-  return !!item.childUrls?.some(c => sameResource(c, url));
+  if (!item.childUrls) return false;
+  if (item.childUrls.some(c => sameResource(c, url))) return true;
+  if (compatibleResource(item.url, url)) return true;
+  return item.childUrls.some(c => compatibleResource(c, url));
 }
 
 function headerValue(headers, name) {
@@ -252,12 +265,13 @@ async function analyzeManifest(tabId, itemId) {
 
     if (item.kind === 'hls') {
       const p = parseM3U8(text, res.url || item.url);
-      if (!p.valid) {
-        patch = { status: 'ready', hidden: true }; // non era una vera playlist
+      if (!p.valid || p.isSubtitle) {
+        patch = { status: 'ready', hidden: true }; // non era una vera playlist, o sono solo sottotitoli
       } else if (p.isMaster) {
         const childUrls = [
           ...p.variants.map(v => v.url),
           ...Object.values(p.audios).flat().map(a => a.url),
+          ...p.otherMedia,
         ];
         patch = {
           status: 'ready',

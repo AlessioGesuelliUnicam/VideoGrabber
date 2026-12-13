@@ -29,6 +29,8 @@ export function parseM3U8(text, baseUrl) {
     isMaster: false,
     variants: [],
     audios: {},       // groupId -> [{url, name, language, isDefault}]
+    otherMedia: [],   // URL di sottotitoli e altre tracce: non vanno mostrati come video
+    isSubtitle: false, // playlist di soli sottotitoli (segmenti .vtt/.srt)
     duration: 0,
     isLive: true,
     encryption: 'none', // none | aes | drm
@@ -36,6 +38,7 @@ export function parseM3U8(text, baseUrl) {
   };
 
   let pendingVariant = null;
+  const segmentUrls = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -57,6 +60,10 @@ export function parseM3U8(text, baseUrl) {
 
     if (line.startsWith('#EXT-X-MEDIA:')) {
       const a = parseAttributes(line.slice('#EXT-X-MEDIA:'.length));
+      if (a.TYPE !== 'AUDIO' && a.URI) {
+        result.isMaster = true;
+        result.otherMedia.push(resolveUrl(a.URI, baseUrl));
+      }
       if (a.TYPE === 'AUDIO' && a.URI) {
         result.isMaster = true;
         const g = a['GROUP-ID'] || 'default';
@@ -105,7 +112,16 @@ export function parseM3U8(text, baseUrl) {
       pendingVariant.url = resolveUrl(line, baseUrl);
       result.variants.push(pendingVariant);
       pendingVariant = null;
+      continue;
     }
+
+    if (!line.startsWith('#')) segmentUrls.push(line);
+  }
+
+  // playlist media fatta solo di sottotitoli
+  if (!result.isMaster && segmentUrls.length &&
+      segmentUrls.every(u => /\.(vtt|webvtt|srt|ttml|dfxp)(\?|#|$)/i.test(u))) {
+    result.isSubtitle = true;
   }
 
   if (result.isMaster) {
