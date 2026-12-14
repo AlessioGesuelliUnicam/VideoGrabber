@@ -253,11 +253,12 @@ def keep_awake(pid):
         log("CAFFEINATE fallito", e)
 
 
+SECRET_HEADERS = re.compile(r"(Cookie|Authorization|X-API-Key|X-Auth[\w-]*|X-Token[\w-]*|[\w-]*Token):\s*[^\r\n]*", re.I)
+
+
 def redact(arg):
-    # non scrivere i cookie nel log
-    if "Cookie:" in arg:
-        return re.sub(r"Cookie: [^\r\n]*", "Cookie: <omesso>", arg)
-    return arg
+    # non scrivere nel log cookie, chiavi e token
+    return SECRET_HEADERS.sub(lambda m: m.group(1) + ": <omesso>", arg)
 
 
 # ───────────────────────── ffmpeg ─────────────────────────

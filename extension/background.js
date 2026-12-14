@@ -25,7 +25,7 @@ const SEGMENT_HINT = /(\/|[?&_-])(seg(ment)?|frag(ment)?|chunk|range|init)[-_=]?
 // ───────────────────────── stato ─────────────────────────
 
 const mediaCache = new Map();        // tabId -> array di item
-const requestHeaders = new Map();    // requestId -> {referer, origin}
+const requestHeaders = new Map();    // requestId -> {referer, origin, extra}
 const tabLocks = new Map();          // tabId -> Promise (serializza le scritture)
 let jobs = null;                     // jobId -> job (caricato pigramente)
 
@@ -144,6 +144,29 @@ function isChildOf(url, item) {
   return item.childUrls.some(c => compatibleResource(c, url));
 }
 
+// Header che il browser aggiunge da solo: non servono (o li gestiamo a parte).
+// Tutto il resto (X-API-Key, X-Client-UA, Authorization…) è stato messo dal player e va replicato.
+const STANDARD_HEADERS = new Set([
+  'accept', 'accept-encoding', 'accept-language', 'cache-control', 'connection', 'content-length',
+  'cookie', 'dnt', 'host', 'if-match', 'if-modified-since', 'if-none-match', 'if-range',
+  'if-unmodified-since', 'origin', 'pragma', 'priority', 'purpose', 'range', 'referer', 'te',
+  'upgrade-insecure-requests', 'user-agent', 'x-client-data', 'x-browser-channel',
+  'x-browser-copyright', 'x-browser-validation', 'x-browser-year',
+]);
+
+function customHeaders(headers) {
+  const out = {};
+  let n = 0;
+  for (const h of headers || []) {
+    const name = h.name.toLowerCase();
+    if (STANDARD_HEADERS.has(name) || name.startsWith('sec-') || name.startsWith(':')) continue;
+    if (h.value == null) continue;
+    out[h.name] = h.value;
+    n++;
+  }
+  return n ? out : null;
+}
+
 function headerValue(headers, name) {
   const h = headers?.find(x => x.name.toLowerCase() === name);
   return h ? h.value : '';
@@ -187,7 +210,8 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
     if (d.tabId < 0) return;
     const referer = headerValue(d.requestHeaders, 'referer');
     const origin = headerValue(d.requestHeaders, 'origin');
-    if (referer || origin) requestHeaders.set(d.requestId, { referer, origin });
+    const extra = customHeaders(d.requestHeaders);
+    if (referer || origin || extra) requestHeaders.set(d.requestId, { referer, origin, extra });
     if (requestHeaders.size > 2000) requestHeaders.delete(requestHeaders.keys().next().value);
   },
   { urls: ['<all_urls>'], types: ['media', 'xmlhttprequest', 'other', 'object'] },
@@ -216,6 +240,7 @@ chrome.webRequest.onHeadersReceived.addListener(
       size,
       referer: hdrs.referer || d.initiator || '',
       origin: hdrs.origin || '',
+      extraHeaders: hdrs.extra || null,
       frameUrl: d.documentUrl || '',
     });
   },
@@ -259,7 +284,13 @@ async function analyzeManifest(tabId, itemId) {
 
   let patch = { status: 'ready' };
   try {
-    const res = await fetch(item.url, { credentials: 'include', cache: 'no-store' });
+    const res = await fetch(item.url, {
+      credentials: 'include',
+      cache: 'no-store',
+      headers: item.extraHeaders || {},
+      referrer: item.referer || undefined,
+      referrerPolicy: 'unsafe-url',
+    }).catch(() => fetch(item.url, { credentials: 'include', cache: 'no-store' }));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
 
@@ -471,8 +502,8 @@ function siteHostOf(item) {
   try { return new URL(item.pageUrl || item.url).hostname; } catch { return ''; }
 }
 
-async function buildHeaders(url, referer, origin) {
-  const headers = { 'User-Agent': navigator.userAgent };
+async function buildHeaders(url, referer, origin, extra) {
+  const headers = { 'User-Agent': navigator.userAgent, ...(extra || {}) };
   if (referer) headers['Referer'] = referer;
   if (origin) headers['Origin'] = origin;
   try {
@@ -527,10 +558,10 @@ async function downloadItem({ tabId, itemId, variantIndex, audioOnly }) {
   if (item.kind === 'hls' && item.variants?.length) {
     const v = item.variants[variantIndex ?? 0] || item.variants[0];
     label = v.label;
-    inputs.push({ url: v.url, headers: await buildHeaders(v.url, item.referer, item.origin) });
-    if (v.audioUrl) inputs.push({ url: v.audioUrl, headers: await buildHeaders(v.audioUrl, item.referer, item.origin) });
+    inputs.push({ url: v.url, headers: await buildHeaders(v.url, item.referer, item.origin, item.extraHeaders) });
+    if (v.audioUrl) inputs.push({ url: v.audioUrl, headers: await buildHeaders(v.audioUrl, item.referer, item.origin, item.extraHeaders) });
   } else {
-    inputs.push({ url: item.url, headers: await buildHeaders(item.url, item.referer, item.origin) });
+    inputs.push({ url: item.url, headers: await buildHeaders(item.url, item.referer, item.origin, item.extraHeaders) });
   }
 
   const title = sanitizeTitle(item.title) + (label && !audioOnly ? ` [${label.split(' ·')[0]}]` : '');
